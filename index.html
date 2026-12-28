@@ -1,0 +1,80 @@
+<!doctype html><html lang="fr"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Balades en Alsace</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<style>body{margin:0;font:16px sans-serif}#map{height:52vh}main{padding:8px}input,select,button{font:inherit;padding:10px;margin:3px 0;border-radius:8px;border:1px solid #888}input{width:100%;box-sizing:border-box}button{background:#eef}#sos{touch-action:none;user-select:none;background:#c00;color:#fff}#ecran{position:fixed;inset:0;background:#fff;z-index:9999;padding:20px;font-size:26px}#ecran a{display:block;margin:20px 0}[hidden]{display:none}</style>
+<div id="map"></div><main>
+<div id="info">Prêt.</div><div id="stats"></div>
+<input id="dep" placeholder="Départ (vide = ma position)"><input id="arr" placeholder="Arrivée">
+<select id="mode"><option value="pedestrian">Marche</option><option value="bicycle">Vélo</option></select>
+<button id="calc">Itinéraire</button><button id="go">Démarrer la balade</button><button id="stop">Terminer</button><button id="voix">Voix : oui</button>
+<div><button data-p="drinking_water">Eau</button><button data-p="toilets">Toilettes</button><button data-p="pharmacy">Pharmacies</button></div><div id="lieux"></div>
+<button id="voiture">Mémoriser ma voiture</button><button id="retour">Retour voiture</button><button id="depart">Retour départ</button>
+<div><button id="sos">SOS (appui long)</button><button id="appel">Appel d’urgence</button></div>
+<input id="gs" placeholder="Adresse du script Google (finit par /exec)"><input id="mdp" type="password" placeholder="Mot de passe du script"><button id="envoi">Sauvegarder sur le Drive</button><button id="reprise">Restaurer depuis le Drive</button><button id="share">Partager ma position</button><button id="unshare">Arrêter le partage</button>
+<div><input id="note" placeholder="Note pour le carnet"><input id="photo" type="file" accept="image/*" capture="environment"><button id="save">Enregistrer au carnet</button><button id="voir">Voir le carnet</button><button id="gpx">Exporter GPX</button></div><div id="carnet"></div>
+</main><div id="ecran" hidden></div>
+<script>
+const $=i=>document.getElementById(i), lire=(k,d)=>{try{return JSON.parse(localStorage[k])}catch(e){return d}}, ecrire=(k,v)=>{try{localStorage[k]=JSON.stringify(v);return true}catch(e){info('Mémoire pleine ou bloquée.');return false}};
+const info=t=>$('info').textContent=t;
+const map=L.map('map').setView([48.14,7.3],11);
+L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{attribution:'© OpenStreetMap'}).addTo(map);
+const ligne=L.polyline([],{weight:6}).addTo(map), trace=L.polyline([],{color:'#e60'}).addTo(map), moi=L.circleMarker([0,0],{radius:9,fillOpacity:1}), marques=L.layerGroup().addTo(map);
+let ici=null,watch=null,route=null,parcours=[],dist=0,actif=0,monte=0,alt=null,prec=null,hors=0,depart=null,voix=true,verrou=null,cle=null,dernierEnvoi=0,photo=null;
+$('gs').value=lire('gs','');$('gs').onchange=()=>ecrire('gs',$('gs').value.trim());
+const dire=t=>{if(voix){speechSynthesis.cancel();const u=new SpeechSynthesisUtterance(t);u.lang='fr-FR';speechSynthesis.speak(u)}};
+$('voix').onclick=()=>{voix=!voix;$('voix').textContent='Voix : '+(voix?'oui':'non');speechSynthesis.cancel()};
+const erreurGps=e=>info(e.code==1?'Position refusée : réactivez-la dans les réglages du site (près de l’adresse).':'Position indisponible : vérifiez la localisation du téléphone.');
+function position(){return new Promise((ok,non)=>navigator.geolocation.getCurrentPosition(p=>{ici=[p.coords.latitude,p.coords.longitude];moi.setLatLng(ici).addTo(map);ok(ici)},e=>{erreurGps(e);non(e)},{enableHighAccuracy:true,timeout:20000}))}
+async function json(u){const r=await fetch(u);if(!r.ok)throw Error('service indisponible ('+r.status+')');const j=await r.json(),l=lire('recus',[]);l.push({date:new Date().toISOString(),u,j});try{localStorage.recus=JSON.stringify(l.slice(-15))}catch(e){}return j}
+async function adresse(t){const j=await json('https://data.geopf.fr/geocodage/search?limit=1&lat=48.3&lon=7.4&q='+encodeURIComponent(t));if(!j.features.length)throw Error('adresse introuvable : '+t);const c=j.features[0].geometry.coordinates;return[c[1],c[0]]}
+function decoder(s){let i=0,v=[0,0],r=[];while(i<s.length){for(let k=0;k<2;k++){let n=0,d=0,b;do{b=s.charCodeAt(i++)-63;n|=(b&31)<<d;d+=5}while(b>=32);v[k]+=n&1?~(n>>1):n>>1}r.push([v[0]/1e6,v[1]/1e6])}return r}
+async function itineraire(a,b){const mode=$('mode').value,o={};if(mode=='pedestrian')o.walking_speed=Math.min(7,Math.max(2,lire('vitesse',4.8)));
+const q={locations:[a,b].map(p=>({lat:p[0],lon:p[1]})),costing:mode,costing_options:{[mode]:o},language:'fr-FR',units:'kilometers'};
+const t=(await json('https://valhalla1.openstreetmap.de/route?json='+encodeURIComponent(JSON.stringify(q)))).trip,pts=decoder(t.legs[0].shape);
+route={pts,km:t.summary.length,s:t.summary.time,man:t.legs[0].maneuvers.map(m=>({t:m.instruction,p:pts[m.begin_shape_index],dit:false}))};
+ligne.setLatLngs(pts);map.fitBounds(ligne.getBounds());info(route.km.toFixed(2)+' km, environ '+Math.round(route.s/60)+' min')}
+const essayer=f=>async()=>{try{await f()}catch(e){if(!e.code)info('Erreur : '+e.message)}};
+$('calc').onclick=essayer(async()=>{info('Calcul…');const a=$('dep').value?await adresse($('dep').value):await position();const b=$('arr').value?await adresse($('arr').value):route&&route.pts[route.pts.length-1];if(!b)return info('Indiquez une arrivée.');await itineraire(a,b)});
+const allumer=async()=>{try{verrou=await navigator.wakeLock.request('screen')}catch(e){}};
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&watch!==null)allumer()});
+$('go').onclick=()=>{if(watch!==null)return;parcours=[];dist=actif=monte=0;alt=prec=depart=null;trace.setLatLngs([]);allumer();dire('Balade démarrée');watch=navigator.geolocation.watchPosition(suivre,erreurGps,{enableHighAccuracy:true})};
+$('stop').onclick=()=>{if(watch===null)return;navigator.geolocation.clearWatch(watch);watch=null;verrou&&verrou.release();if(actif>300&&$('mode').value=='pedestrian')ecrire('vitesse',dist/actif*3.6);info('Balade terminée. Pensez au carnet et à arrêter le partage.')};
+function ecartSegment(p,a,b){const k=Math.cos(p[0]*Math.PI/180),x=(p[1]-a[1])*k,y=p[0]-a[0],dx=(b[1]-a[1])*k,dy=b[0]-a[0],t=Math.max(0,Math.min(1,(x*dx+y*dy)/(dx*dx+dy*dy||1)));return Math.hypot(x-t*dx,y-t*dy)*111320}
+function suivre(g){const c=g.coords;ici=[c.latitude,c.longitude];moi.setLatLng(ici).addTo(map);map.setView(ici,Math.max(map.getZoom(),17));envoyer(c.accuracy);
+if(c.accuracy>35){info('GPS imprécis, en attente…');return}
+depart=depart||ici;
+if(prec){const d=map.distance(prec.p,ici),s=(g.timestamp-prec.t)/1000;if(d<4)return;if(d/s>.5&&s<60){actif+=s;dist+=d}}
+prec={p:ici,t:g.timestamp};parcours.push([...ici,new Date(g.timestamp).toISOString()]);trace.addLatLng(ici);
+if(c.altitude!==null){if(alt===null)alt=c.altitude;else if(Math.abs(c.altitude-alt)>8){monte+=Math.max(0,c.altitude-alt);alt=c.altitude}}
+let t=`Fait ${(dist/1000).toFixed(2)} km · ${Math.round(actif/60)} min · ${actif?(dist/actif*3.6).toFixed(1):0} km/h · montée ≈ ${Math.round(monte)} m`;
+if(route){let min=1e9,idx=0;for(let i=1;i<route.pts.length;i++){const e=ecartSegment(ici,route.pts[i-1],route.pts[i]);if(e<min){min=e;idx=i}}
+let reste=map.distance(ici,route.pts[idx]);for(let i=idx+1;i<route.pts.length;i++)reste+=map.distance(route.pts[i-1],route.pts[i]);
+const v=actif>120?dist/actif:route.km*1000/route.s;t+=` · reste ${(reste/1000).toFixed(2)} km · arrivée ${new Date(Date.now()+reste/v*1000).toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit'})}`;
+hors=min>40?hors+1:0;if(hors==4){navigator.vibrate([500,200,500]);dire('Vous vous éloignez du parcours');info('Hors trajet : revenez, touchez Itinéraire (départ vide) pour recalculer, ou ignorez.')}
+const m=route.man.find(m=>!m.dit&&map.distance(ici,m.p)<35);if(m){m.dit=true;dire(m.t);info(m.t)}}
+$('stats').textContent=t}
+document.querySelectorAll('[data-p]').forEach(b=>b.onclick=essayer(async()=>{info('Recherche…');const p=await position(),q=`[out:json][timeout:25];nwr[amenity=${b.dataset.p}](around:2000,${p});out center 30;`;
+const l=(await json('https://overpass-api.de/api/interpreter?data='+encodeURIComponent(q))).elements.map(e=>{const c=e.center||e,x=[c.lat,c.lon];return{x,n:e.tags.name||b.textContent,d:map.distance(p,x)}}).sort((a,b)=>a.d-b.d).slice(0,8);
+marques.clearLayers();$('lieux').innerHTML='';info(l.length?'Touchez un lieu pour y aller.':'Rien à moins de 2 km.');
+l.forEach(o=>{L.marker(o.x).bindPopup(document.createTextNode(o.n)).addTo(marques);const k=document.createElement('button');k.textContent=`${o.n} · ${Math.round(o.d)} m`;k.onclick=essayer(async()=>itineraire(await position(),o.x));$('lieux').append(k)})}));
+$('voiture').onclick=essayer(async()=>{ecrire('voiture',await position())&&info('Voiture mémorisée.')});
+$('retour').onclick=essayer(async()=>{const v=lire('voiture');if(!v)return info('Aucune voiture mémorisée.');await itineraire(await position(),v)});
+$('depart').onclick=essayer(async()=>{if(!depart)return info('Démarrez d’abord une balade.');await itineraire(await position(),depart)});
+let appui;$('sos').onpointerdown=()=>appui=setTimeout(sos,1000);$('sos').onpointerup=$('sos').onpointerleave=$('sos').onpointercancel=()=>clearTimeout(appui);$('sos').oncontextmenu=e=>e.preventDefault();
+function sos(){const e=$('ecran');const montrer=()=>{const c=ici?ici.map(x=>x.toFixed(5)).join(', '):'recherche…';e.innerHTML=`<b>Ma position</b><br>${c}<a href="tel:112">Appeler le 112</a><a href="sms:?body=${encodeURIComponent('J’ai besoin d’aide. Position : '+(ici?'https://maps.google.com/?q='+ici:'inconnue'))}">Préparer un SMS</a><button onclick="$('ecran').hidden=true">Fermer</button>`};e.hidden=false;montrer();position().then(montrer,()=>{})}
+$('appel').onclick=()=>location.href='tel:';
+const poster=async o=>{const r=await(await fetch(lire('gs'),{method:'POST',body:JSON.stringify({...o,mdp:lire('mdp','')})})).json();if(r.error)throw Error(r.error);return r};
+const CLES=['carnet','voiture','vitesse','recus'];
+$('mdp').value=lire('mdp','');$('mdp').onchange=()=>ecrire('mdp',$('mdp').value);
+async function sauver(){if(!lire('gs')||!lire('mdp'))return;await poster({action:'sauver',nom:'android',contenu:JSON.stringify(Object.fromEntries(CLES.map(k=>[k,lire(k,null)])))});info('Sauvegardé sur le Drive.')}
+$('envoi').onclick=essayer(async()=>{if(!lire('gs')||!lire('mdp'))return info('Renseignez l’adresse et le mot de passe.');await sauver()});
+$('reprise').onclick=essayer(async()=>{const r=await poster({action:'lire',nom:'android'});if(!r.contenu)return info('Aucune sauvegarde.');if(!confirm('Remplacer les données de ce téléphone ?'))return;for(const[k,v]of Object.entries(JSON.parse(r.contenu)))if(v!==null)ecrire(k,v);info('Données restaurées.')});
+async function envoyer(acc){if(!cle||Date.now()-dernierEnvoi<30000)return;dernierEnvoi=Date.now();try{await poster({action:'pos',key:cle,lat:ici[0],lon:ici[1],acc})}catch(e){info('Partage : envoi impossible.')}}
+$('share').onclick=essayer(async()=>{if(!lire('gs'))return info('Collez d’abord l’adresse du script.');cle=lire('cle')||crypto.randomUUID()+crypto.randomUUID();ecrire('cle',cle);const p=await position(),r=await poster({action:'pos',key:cle,lat:p[0],lon:p[1],acc:0});if(!r.id)throw Error(r.error);dernierEnvoi=Date.now();const url=lire('gs')+'?id='+r.id;info('Partage actif. Démarrez la balade pour la mise à jour.');if(navigator.share)navigator.share({text:'Suis ma balade : '+url}).catch(()=>{});else prompt('Lien à envoyer',url)});
+$('unshare').onclick=essayer(async()=>{const k=cle||lire('cle');if(!k)return info('Aucun partage.');await poster({action:'stop',key:k});cle=null;localStorage.removeItem('cle');info('Partage arrêté, points effacés.')});
+$('photo').onchange=async e=>{const f=e.target.files[0];if(!f)return;const i=await createImageBitmap(f),c=document.createElement('canvas'),r=Math.min(1,600/i.width);c.width=i.width*r;c.height=i.height*r;c.getContext('2d').drawImage(i,0,0,c.width,c.height);photo={img:c.toDataURL('image/jpeg',.7),pos:ici};info('Photo prête.')};
+$('save').onclick=()=>{const l=lire('carnet',[]);l.push({date:new Date().toLocaleString('fr-FR'),km:dist/1000,min:actif/60,note:$('note').value,trace:parcours,photo});if(ecrire('carnet',l)){photo=null;$('note').value=$('photo').value='';info('Ajouté au carnet.');sauver().catch(e=>info('Drive : '+e.message))}};
+$('voir').onclick=()=>{const z=$('carnet');z.innerHTML='';lire('carnet',[]).reverse().forEach(b=>{const d=document.createElement('p');d.textContent=`${b.date} · ${b.km.toFixed(2)} km · ${Math.round(b.min)} min · ${b.note}`;d.onclick=()=>{trace.setLatLngs(b.trace.map(p=>[p[0],p[1]]));if(b.trace.length)map.fitBounds(trace.getBounds());if(b.photo&&b.photo.pos)L.marker(b.photo.pos).addTo(marques)};if(b.photo){const i=new Image();i.src=b.photo.img;i.style.maxWidth='100%';d.append(document.createElement('br'),i)}z.append(d)});if(!z.children.length)z.textContent='Carnet vide.'};
+$('gpx').onclick=()=>{if(!parcours.length)return info('Aucune trace.');const x='<?xml version="1.0"?><gpx version="1.1" creator="Balades" xmlns="http://www.topografix.com/GPX/1/1"><trk><trkseg>'+parcours.map(p=>`<trkpt lat="${p[0]}" lon="${p[1]}"><time>${p[2]}</time></trkpt>`).join('')+'</trkseg></trk></gpx>';const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([x],{type:'application/gpx+xml'}));a.download='balade.gpx';a.click()};
+</script></html>
