@@ -26,14 +26,23 @@ const dire=t=>{if(voix){speechSynthesis.cancel();const u=new SpeechSynthesisUtte
 $('voix').onclick=()=>{voix=!voix;$('voix').textContent='Voix : '+(voix?'oui':'non');speechSynthesis.cancel()};
 const erreurGps=e=>info(e.code==1?'Position refusée : réactivez-la dans les réglages du site (près de l’adresse).':'Position indisponible : vérifiez la localisation du téléphone.');
 function position(){return new Promise((ok,non)=>navigator.geolocation.getCurrentPosition(p=>{ici=[p.coords.latitude,p.coords.longitude];moi.setLatLng(ici).addTo(map);ok(ici)},e=>{erreurGps(e);non(e)},{enableHighAccuracy:true,timeout:20000}))}
-async function json(u){const r=await fetch(u);if(!r.ok)throw Error('service indisponible ('+r.status+')');const j=await r.json(),l=lire('recus',[]);l.push({date:new Date().toISOString(),u,j});try{localStorage.recus=JSON.stringify(l.slice(-15))}catch(e){}return j}
+async function json(u){const r=await fetch(u);if(!r.ok)throw Error('service indisponible ('+r.status+')');const j=await r.json(),l=lire('recus',[]);if(JSON.stringify(j).length<50000)l.push({date:new Date().toISOString(),u,j});try{localStorage.recus=JSON.stringify(l.slice(-15))}catch(e){}return j}
 async function adresse(t){const j=await json('https://data.geopf.fr/geocodage/search?limit=1&lat=48.3&lon=7.4&q='+encodeURIComponent(t));if(!j.features.length)throw Error('adresse introuvable : '+t);const c=j.features[0].geometry.coordinates;return[c[1],c[0]]}
 function decoder(s){let i=0,v=[0,0],r=[];while(i<s.length){for(let k=0;k<2;k++){let n=0,d=0,b;do{b=s.charCodeAt(i++)-63;n|=(b&31)<<d;d+=5}while(b>=32);v[k]+=n&1?~(n>>1):n>>1}r.push([v[0]/1e6,v[1]/1e6])}return r}
+const pause=ms=>new Promise(r=>setTimeout(r,ms));
+async function morceau(a,b,mode,o){const q={locations:[a,b].map(p=>({lat:p[0],lon:p[1]})),costing:mode,costing_options:{[mode]:o},language:'fr-FR',units:'kilometers'};
+for(let i=0;;i++){try{return(await json('https://valhalla1.openstreetmap.de/route?json='+encodeURIComponent(JSON.stringify(q)))).trip}catch(e){if(i==2||!/\((429|50\d)\)/.test(e.message))throw e;await pause(4000*(i+1))}}}
+async function surRue(p){try{const c=(await json(`https://data.geopf.fr/geocodage/reverse?limit=1&lat=${p[0]}&lon=${p[1]}`)).features[0].geometry.coordinates;return[c[1],c[0]]}catch(e){return p}}
 async function itineraire(a,b){const mode=$('mode').value,o={};if(mode=='pedestrian')o.walking_speed=Math.min(7,Math.max(2,lire('vitesse',4.8)));
-const q={locations:[a,b].map(p=>({lat:p[0],lon:p[1]})),costing:mode,costing_options:{[mode]:o},language:'fr-FR',units:'kilometers'};
-const t=(await json('https://valhalla1.openstreetmap.de/route?json='+encodeURIComponent(JSON.stringify(q)))).trip,pts=decoder(t.legs[0].shape);
-route={pts,km:t.summary.length,s:t.summary.time,man:t.legs[0].maneuvers.map(m=>({t:m.instruction,p:pts[m.begin_shape_index],dit:false}))};
-ligne.setLatLngs(pts);map.fitBounds(ligne.getBounds());info(route.km.toFixed(2)+' km, environ '+Math.round(route.s/60)+' min')}
+const d=map.distance(a,b),long=d>(mode=='pedestrian'?80000:130000);let trajets,erreur;
+for(const[taille,dec]of long?[[60000,0],[60000,.08],[60000,-.08],[35000,0]]:[[Infinity,0]]){try{const n=long?Math.ceil(d/taille):1,pts=[a];
+for(let i=1;i<n;i++)pts.push(await surRue([a[0]+(b[0]-a[0])*i/n,a[1]+(b[1]-a[1])*i/n+dec]));pts.push(b);
+trajets=[];for(let i=1;i<pts.length;i++){if(long){info(`Long trajet : morceau ${i}/${pts.length-1}…`);await pause(1100)}trajets.push(await morceau(pts[i-1],pts[i],mode,o))}break}catch(e){erreur=e;trajets=null}}
+if(!trajets)throw erreur;
+const pts=[],man=[];let km=0,s=0;
+trajets.forEach((t,k)=>{const base=pts.length,f=decoder(t.legs[0].shape);for(const p of f)pts.push(p);km+=t.summary.length;s+=t.summary.time;
+const m=t.legs[0].maneuvers;(k<trajets.length-1?m.slice(0,-1):m).forEach(x=>man.push({t:x.instruction,p:pts[base+x.begin_shape_index],dit:false}))});
+route={pts,km,s,man};ligne.setLatLngs(pts);map.fitBounds(ligne.getBounds());info(km.toFixed(2)+' km, environ '+(s<3600?Math.round(s/60)+' min':Math.floor(s/3600)+' h '+Math.round(s%3600/60)+' min'))}
 const essayer=f=>async()=>{try{await f()}catch(e){if(!e.code)info('Erreur : '+e.message)}};
 $('calc').onclick=essayer(async()=>{info('Calcul…');const a=$('dep').value?await adresse($('dep').value):await position();const b=$('arr').value?await adresse($('arr').value):route&&route.pts[route.pts.length-1];if(!b)return info('Indiquez une arrivée.');await itineraire(a,b)});
 const allumer=async()=>{try{verrou=await navigator.wakeLock.request('screen')}catch(e){}};
