@@ -86,4 +86,50 @@ $('photo').onchange=async e=>{const f=e.target.files[0];if(!f)return;const i=awa
 $('save').onclick=()=>{const l=lire('carnet',[]);l.push({date:new Date().toLocaleString('fr-FR'),km:dist/1000,min:actif/60,note:$('note').value,trace:parcours,photo});if(ecrire('carnet',l)){photo=null;$('note').value=$('photo').value='';info('Ajouté au carnet.');sauver().catch(e=>info('Drive : '+e.message))}};
 $('voir').onclick=()=>{const z=$('carnet');z.innerHTML='';lire('carnet',[]).reverse().forEach(b=>{const d=document.createElement('p');d.textContent=`${b.date} · ${b.km.toFixed(2)} km · ${Math.round(b.min)} min · ${b.note}`;d.onclick=()=>{trace.setLatLngs(b.trace.map(p=>[p[0],p[1]]));if(b.trace.length)map.fitBounds(trace.getBounds());if(b.photo&&b.photo.pos)L.marker(b.photo.pos).addTo(marques)};if(b.photo){const i=new Image();i.src=b.photo.img;i.style.maxWidth='100%';d.append(document.createElement('br'),i)}z.append(d)});if(!z.children.length)z.textContent='Carnet vide.'};
 $('gpx').onclick=()=>{if(!parcours.length)return info('Aucune trace.');const x='<?xml version="1.0"?><gpx version="1.1" creator="Balades" xmlns="http://www.topografix.com/GPX/1/1"><trk><trkseg>'+parcours.map(p=>`<trkpt lat="${p[0]}" lon="${p[1]}"><time>${p[2]}</time></trkpt>`).join('')+'</trkseg></trk></gpx>';const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([x],{type:'application/gpx+xml'}));a.download='balade.gpx';a.click()};
-</script></html>
+</script>
+<div id="couches" style="padding:8px"></div><datalist id="lieuxcsv"></datalist>
+<script>
+// CSV déposés sur GitHub, à côté de index.html ou dans le dossier arrets/
+const norme=t=>String(t).normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
+const TYPES={'arrêt':'🚏','aéroport':'✈️','gare':'🚆','métro':'🚇','tram':'🚊','bus':'🚌','port':'⚓','parking':'🅿️','vélo':'🚲','lieu':'📍'};
+const motDe=nom=>{for(const m of norme(nom).split(' ')){if(/^(arret|stop)/.test(m))return'arrêt';if(/^(airport|aeroport|aerodrome)/.test(m))return'aéroport';for(const t in TYPES)if(m==norme(t)||m==norme(t)+'s')return t}return'lieu'};
+function tableau(texte){texte=texte.replace(/^\uFEFF/,'');const tete=texte.split('\n')[0],sep=[';',',','\t'].sort((a,b)=>tete.split(b).length-tete.split(a).length)[0],rangs=[];let r=[],c='',q=false;
+for(let i=0;i<texte.length;i++){const x=texte[i];if(q){if(x!='"')c+=x;else if(texte[i+1]=='"'){c+='"';i++}else q=false}else if(x=='"'&&!c)q=true;else if(x==sep){r.push(c);c=''}else if(x=='\n'){r.push(c.replace(/\r$/,''));rangs.push(r);r=[];c=''}else c+=x}
+if(c||r.length){r.push(c);rangs.push(r)}return rangs}
+function points(texte,mot,communes){const[tete,...rangs]=tableau(texte),noms=tete.map(norme),col=(...n)=>{for(const x of n){const i=noms.indexOf(x);if(i>=0)return i}return-1};
+const lat=col('latitude deg','latitude','lat','stop lat'),lon=col('longitude deg','longitude','lon','lng','stop lon'),geo=col('position geographique','geo point 2d','coordonnees','coordinates','geo point');
+if(geo<0&&(lat<0||lon<0))return null;
+let nom=col('nom gare','stop name','nom arret','nom','name','libelle');if(nom<0)nom=0;
+const ville=col('municipality','commune','nom commune','ville'),code=col('code commune'),pays=col('iso country'),vols=col('scheduled service'),genre=col('type'),iata=col('iata code'),res=[];
+for(const l of rangs){if(pays>=0&&!'FR GP MQ GF RE YT PF NC WF PM BL MF TF'.split(' ').includes(l[pays]))continue;
+if(vols>=0&&(l[vols]!='yes'||/closed|heliport/.test(l[genre]||'')))continue;
+const c=geo>=0?(l[geo]||'').split(','):[l[lat],l[lon]],a=parseFloat(String(c[0]).replace(',','.')),b=parseFloat(String(c[1]).replace(',','.'));
+if(!(Math.abs(a)<=90&&Math.abs(b)<=180))continue;
+const v=ville>=0?l[ville]:code>=0?communes[l[code]]||l[code]:'';
+res.push({n:`${mot[0].toUpperCase()+mot.slice(1)} ${(l[nom]||'').replace(/( International)? Airport$/,'')}${v?` (${v})`:''}${iata>=0&&l[iata]?' · '+l[iata]:''}`,p:[a,b]})}return res}
+let COUCHES=[];const calque=L.layerGroup().addTo(map);
+async function texteDe(url){const r=await fetch(url,{cache:'no-cache'});if(!r.ok)throw Error(r.status);const o=await r.arrayBuffer();try{return new TextDecoder('utf-8',{fatal:true}).decode(o)}catch(e){return new TextDecoder('windows-1252').decode(o)}}
+async function listeCsv(){const depot=`${location.hostname.split('.')[0]}/${location.pathname.split('/')[1]}`;let res=[];
+try{for(const d of['','arrets']){const r=await fetch(`https://api.github.com/repos/${depot}/contents/${d}`);if(r.status==404&&d)continue;if(!r.ok)throw Error(r.status);res.push(...(await r.json()).filter(f=>f.type=='file'&&/\.(csv|txt|tsv)$/i.test(f.name)).map(f=>f.path))}ecrire('csv',res)}catch(e){res=lire('csv',[])}return res}
+async function charger(){const zone=$('couches');zone.textContent='Lecture des CSV…';let communes=lire('communes',null);const res=[];
+for(const f of await listeCsv()){try{const t=await texteDe(f.split('/').map(encodeURIComponent).join('/'));
+if(!communes&&/code commune/i.test(t.split('\n')[0])){try{communes=Object.fromEntries((await(await fetch('https://geo.api.gouv.fr/communes?fields=nom,code')).json()).map(c=>[c.code,c.nom]));try{localStorage.communes=JSON.stringify(communes)}catch(e){}}catch(e){}}
+const nom=f.split('/').pop(),mot=motDe(nom.replace(/\.\w+$/,'')),pts=points(t,mot,communes||{});if(pts)res.push({nom,mot,pts,vu:lire('vu_'+nom,true)})}catch(e){}}
+COUCHES=res;zone.innerHTML=res.length?'<b>Couches</b><br>':'Aucun CSV trouvé dans le dépôt GitHub.';
+for(const c of res){const l=document.createElement('label'),k=document.createElement('input');k.type='checkbox';k.checked=c.vu;k.style.width='auto';k.onchange=()=>{c.vu=k.checked;ecrire('vu_'+c.nom,c.vu);dessiner()};l.append(k,` ${TYPES[c.mot]} ${c.nom} (${c.pts.length})`);zone.append(l,document.createElement('br'))}
+dessiner()}
+function dessiner(){calque.clearLayers();const zone=map.getBounds(),loin=map.getZoom()<10,pris=new Set();
+for(const c of COUCHES){if(!c.vu)continue;for(const o of c.pts){if(!zone.contains(o.p))continue;const px=map.latLngToContainerPoint(o.p),cle=c.nom+Math.floor(px.x/28)+','+Math.floor(px.y/28);if(pris.has(cle))continue;pris.add(cle);
+const m=L.marker(o.p,{icon:L.divIcon({className:'',html:`<div style="font-size:${loin?12:22}px">${TYPES[c.mot]}</div>`,iconSize:[24,24]})}).addTo(calque);
+const b=document.createElement('div'),k=document.createElement('button');b.textContent=o.n;k.textContent='Aller ici';k.onclick=()=>{$('arr').value=o.n;map.closePopup();$('calc').click()};b.append(document.createElement('br'),k);m.bindPopup(b,{autoPan:false})}}}
+map.on('moveend',dessiner);
+function chercher(t,max=8){const n=norme(t),mots=n.split(' ').filter(m=>!['de','du','d','des','la','le','l','a'].includes(m)),res=[];
+if(n.length<3)return res;const adr=/^\d|\b(rue|avenue|av|boulevard|bd|chemin|route|place|impasse|allee|quai)\b/.test(n);
+for(const c of COUCHES){const type=norme(c.mot),demande=n.split(' ')[0]==type,q=demande?mots.slice(1):mots;if(!q.length)continue;
+for(const o of c.pts){const cle=norme(o.n);if(o.n==t)return[o];if((!adr||demande)&&q.every(m=>cle.includes(m)))res.push(o)}}
+return res.sort((a,b)=>a.n.length-b.n.length).slice(0,max)}
+for(const id of['dep','arr']){$(id).setAttribute('list','lieuxcsv');$(id).addEventListener('input',e=>{$('lieuxcsv').replaceChildren(...chercher(e.target.value).map(o=>new Option(o.n)))})}
+const adresseIGN=adresse;adresse=async t=>{const r=chercher(t,1);return r.length?r[0].p:adresseIGN(t)};
+charger();
+</script>
+</html>
